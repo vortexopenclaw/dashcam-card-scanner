@@ -1,6 +1,42 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import {MAX_BODY,HASH,exact,validate,sha256,admissionHash,readBytes,parse,bearerMatches} from './schema.js';
 const TTL=300000;
+// Hourly budgets. Pre-validation work is budgeted per route so that spending one
+// route's budget cannot starve another; the three sum to the former shared 5000.
+const RAW_CAP={'/ticket':1000,'/submit':1000,'/submit-direct':3000};
+// New records admitted through anonymous /submit-direct per hour. Ticket issuance
+// keeps its own 500/hour budget (s.attempts) and is no longer spent by direct traffic.
+const DIRECT_NEW_CAP=100;
+// Rate-limit identity: IPv4 unchanged; IPv6 collapsed to its /64, because one
+// subscriber normally controls a whole /64 and could otherwise rotate addresses.
+// IPv4-mapped IPv6 counts as the IPv4 address. Anything unparseable is used as is.
+function clientKey(ip){
+ const a=String(ip).trim().toLowerCase();
+ if(!a.includes(':')||!/^[0-9a-f:.]+$/.test(a))return ip;
+ const halves=a.split('::');if(halves.length>2)return ip;
+ const groups=part=>{
+  if(!part)return [];
+  const g=part.split(':'),last=g.at(-1);
+  if(last.includes('.')){
+   const m=/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(last);if(!m||m.slice(1).some(n=>+n>255))return null;
+   g.splice(-1,1,((+m[1]<<8)|+m[2]).toString(16),((+m[3]<<8)|+m[4]).toString(16));
+  }
+  return g.every(x=>/^[0-9a-f]{1,4}$/.test(x))?g.map(x=>parseInt(x,16)):null;
+ };
+ const head=groups(halves[0]),tail=halves.length===2?groups(halves[1]):[];
+ if(!head||!tail||(halves.length===1?head.length!==8:head.length+tail.length>7))return ip;
+ const g=[...head,...Array(8-head.length-tail.length).fill(0),...tail];
+ if(g.slice(0,5).every(x=>x===0)&&g[5]===0xffff)return [g[6]>>8,g[6]&255,g[7]>>8,g[7]&255].join('.');
+ return g.slice(0,4).map(x=>x.toString(16)).join(':')+'::/64';
+}
+// Per-hour budget state lives under its own key with its own hour stamp, so state
+// written by the previous version (which has no such key) starts a fresh budget, and
+// state left behind by a rollback to that version can never be read as current.
+function hourBudget(s,hour){
+ const b=s.budget;
+ if(!b||typeof b!=='object'||Array.isArray(b)||b.hour!==hour||!b.raw||typeof b.raw!=='object'||Array.isArray(b.raw)||!Number.isSafeInteger(b.directNew)||b.directNew<0)s.budget={hour,raw:{},directNew:0};
+ return s.budget;
+}
 const reply=(data,status=200)=>Response.json(data,{status,headers:{'cache-control':'no-store','referrer-policy':'no-referrer','x-content-type-options':'nosniff'}});
 function configured(e,legacy=false){return e.ENABLED==='true'&&e.PENDING&&e.GATE&&e.IP_SALT?.length>=32&&(!legacy||(e.TURNSTILE_SECRET&&/^[A-Za-z0-9_-]+$/.test(e.TURNSTILE_SITE_KEY||'')))&&/^https:\/\/[a-z0-9.-]+$/.test(e.ORIGIN||'')&&Number.isInteger(+e.MAX_RECORDS)&&+e.MAX_RECORDS>0&&+e.MAX_RECORDS<=10000&&Number.isInteger(+e.MAX_STORED_BYTES)&&+e.MAX_STORED_BYTES>=MAX_BODY&&+e.MAX_STORED_BYTES<=100000000;}
 async function gate(env,op,data){const r=await env.GATE.get(env.GATE.idFromName('scanner-intake-v1')).fetch('https://internal/',{method:'POST',body:JSON.stringify({op,...data})});const v=await r.json();if(!r.ok)throw Object.assign(Error(v.error),{status:r.status});return v;}
@@ -28,7 +64,7 @@ export default {async fetch(req,env){try{
  if(req.headers.get('content-type')!=='application/json')return reply({error:'invalid_content_type'},400);
  if(url.pathname==='/ticket'&&req.headers.get('origin')!==env.ORIGIN)return reply({error:'invalid_origin'},403);
  const ip=req.headers.get('cf-connecting-ip'); if(!ip)return reply({error:'missing_edge_ip'},403);
- const fingerprint=await sha256(env.IP_SALT+':'+Math.floor(Date.now()/86400000)+':'+ip);
+ const fingerprint=await sha256(env.IP_SALT+':'+Math.floor(Date.now()/86400000)+':'+clientKey(ip));
  await gate(env,'attempt',{fingerprint,kind:url.pathname});
  const bytes=await readBytes(req,url.pathname==='/ticket'?4096:MAX_BODY);
  if(url.pathname==='/ticket'){
@@ -100,6 +136,7 @@ export class IntakeGate {
   const hour=Math.floor(now/3600000);
   let s=await tx.get('control')||{hour,attempts:0,rawAttempts:0,rates:{},tickets:{},records:0,bytes:0};
   if(s.hour!==hour){s.hour=hour;s.attempts=0;s.rawAttempts=0;s.rates={};}
+  const budget=hourBudget(s,hour);
   for(const [k,t] of Object.entries(s.tickets))if(t.expires<=now)delete s.tickets[k];
   if(p.op==='admin-reconcile')s.rebuild||={phase:'clear'};
   if(s.version!==2&&!s.rebuild)s.rebuild={phase:'clear'};
@@ -114,8 +151,11 @@ export class IntakeGate {
    // Fixed deterministic buckets replace first-come occupancy of an IP map.
    // Collisions can throttle peers, but new IPs cannot fill an admission map.
    const key=p.fingerprint.slice(0,2)+':'+p.kind;
-   if((s.rawAttempts||0)>=5000||(s.rates[key]||0)>=(p.kind==='/submit-direct'?60:10))throw fail('rate_limited',429);
-   s.rawAttempts=(s.rawAttempts||0)+1;s.rates[key]=(s.rates[key]||0)+1;result={ok:true};
+   const used=Number.isSafeInteger(budget.raw[p.kind])&&budget.raw[p.kind]>0?budget.raw[p.kind]:0;
+   if(used>=RAW_CAP[p.kind]||(s.rates[key]||0)>=(p.kind==='/submit-direct'?60:10))throw fail('rate_limited',429);
+   // rawAttempts is no longer enforced; it stays an hourly total so a rollback to
+   // the previous version still sees an accurate shared count.
+   budget.raw[p.kind]=used+1;s.rawAttempts=(s.rawAttempts||0)+1;s.rates[key]=(s.rates[key]||0)+1;result={ok:true};
   }else if(p.op==='issue'){
    if(s.attempts>=500)throw fail('rate_limited',429);
    if(Object.keys(s.tickets).length>=128)throw fail('ticket_capacity',429);
@@ -136,13 +176,16 @@ export class IntakeGate {
    if(!record){
     const candidate={id:p.hash,receivedAt:new Date(now).toISOString(),report,rawJSON:p.rawJSON},size=sizeOf(candidate);
     if(s.records>=+this.env.MAX_RECORDS||s.bytes+size>+this.env.MAX_STORED_BYTES)throw fail('storage_capacity',429);
-    if(p.op==='store-direct'&&s.attempts>=500)throw fail('rate_limited',429);
-    if(p.op==='store-direct')s.attempts++;
+    if(p.op==='store-direct'&&budget.directNew>=DIRECT_NEW_CAP)throw fail('rate_limited',429);
+    if(p.op==='store-direct')budget.directNew++;
     record=candidate;s.records++;s.bytes+=size;await tx.put('record/'+p.hash,record);
     await tx.put(semantic,{id:record.id,receivedAt:record.receivedAt});
    }
    if(p.op==='redeem')delete s.tickets[p.ticketHash];
-   await tx.put('mirror/'+record.id,{action:'put'});result={duplicate,mirrorIds:[record.id]};
+   // A duplicate only touches KV when a mirror job is still pending (an earlier KV
+   // write failed or a rebuild queued it); otherwise the mirror is already current.
+   const mirror=!duplicate||!!(await tx.get('mirror/'+record.id));
+   if(mirror)await tx.put('mirror/'+record.id,{action:'put'});result={duplicate,mirrorIds:mirror?[record.id]:[]};
   }else if(p.op==='admin-reclaim'){
    try{exact(p,['op','ids','reason','archiveConfirmed','confirm']);}catch{throw fail('invalid_admin_request',400);}
    if(!Array.isArray(p.ids)||!p.ids.length||p.ids.length>20||new Set(p.ids).size!==p.ids.length||!p.ids.every(id=>typeof id==='string'&&HASH.test(id))||
