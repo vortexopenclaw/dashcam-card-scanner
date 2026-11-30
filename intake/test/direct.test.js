@@ -40,7 +40,7 @@ test('concurrent direct duplicates store one authoritative immutable record',asy
  const record=JSON.parse([...c.kv.values()][0]);assert.deepEqual(record,c.storage.data.get('record/'+record.id));
 });
 test('direct pre-validation per-bucket cap is separate from new admission budget',async()=>{
- const c=setup();for(let i=0;i<60;i++)assert.equal((await send(c)).status,202);assert.equal((await send(c)).status,429);assert.equal(c.storage.data.get('control').rawAttempts,60);assert.equal(c.storage.data.get('control').attempts,1);
+ const c=setup();for(let i=0;i<60;i++)assert.equal((await send(c)).status,202);assert.equal((await send(c)).status,429);assert.equal(c.storage.data.get('control').rawAttempts,60);assert.equal(c.storage.data.get('control').budget.raw['/submit-direct'],60);assert.equal(c.storage.data.get('control').budget.directNew,1);assert.equal(c.storage.data.get('control').attempts,0);
  const control=c.storage.data.get('control');control.hour--;assert.equal((await send(c)).status,202);assert.equal(c.storage.data.get('control').attempts,0);assert.equal(c.storage.data.get('control').records,1);
 });
 test('direct count/byte capacity allows duplicate recovery but no new reports',async()=>{
