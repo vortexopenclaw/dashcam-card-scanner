@@ -40,12 +40,14 @@ test('admission retains all settings, private identity, cohort relationships and
 test('concurrent whitespace variants transactionally claim one slot and original record',async()=>{
  const c=setup();c.env.MAX_RECORDS='1';const rs=await Promise.all(Array.from({length:20},(_,i)=>send(c,body()+' '.repeat(i))));assert(rs.every(r=>r.status===202));const values=await Promise.all(rs.map(r=>r.json()));assert.equal(values.filter(v=>!v.duplicate).length,1);assert.equal(control(c).records,1);assert.equal(c.kv.size,1);assert.equal(control(c).bytes,Buffer.byteLength(JSON.stringify(records(c)[0])));
 });
-test('malformed flood exceeds old 500 budget without spending valid admission; fixed buckets and raw circuit breaker remain',async()=>{
- const c=setup();for(let i=0;i<600;i++)assert.equal((await send(c,'{','198.51.100.'+i)).status,400);assert.equal(control(c).attempts,0);assert.equal(control(c).rawAttempts,600);assert(Object.keys(control(c).rates).length<=256);assert.equal((await send(c)).status,202);assert.equal(control(c).attempts,1);
- control(c).rawAttempts=5000;const r=await send(c,body(),'203.0.113.9');assert.equal(r.status,429);assert.equal((await r.json()).error,'rate_limited');control(c).hour--;assert.equal((await send(c)).status,202);assert.equal(control(c).rawAttempts,1);
+test('malformed flood exceeds old 500 budget without spending valid admission; fixed buckets and per-route raw circuit breaker remain',async()=>{
+ const c=setup();for(let i=0;i<600;i++)assert.equal((await send(c,'{','198.51.100.'+i)).status,400);assert.equal(control(c).attempts,0);assert.equal(control(c).rawAttempts,600);assert.equal(control(c).budget.raw['/submit-direct'],600);assert.equal(control(c).budget.directNew,0);assert(Object.keys(control(c).rates).length<=256);assert.equal((await send(c)).status,202);assert.equal(control(c).attempts,0);assert.equal(control(c).budget.directNew,1);
+ // The former shared 5000 total is no longer enforced; the direct route's own 3000/hour budget is.
+ control(c).rawAttempts=5000;assert.equal((await send(c,body(),'203.0.113.8')).status,202);
+ control(c).budget.raw['/submit-direct']=3000;const r=await send(c,body(),'203.0.113.9');assert.equal(r.status,429);assert.equal((await r.json()).error,'rate_limited');control(c).hour--;control(c).budget.hour--;assert.equal((await send(c)).status,202);assert.equal(control(c).rawAttempts,1);assert.deepEqual(control(c).budget.raw,{'/submit-direct':1});
 });
-test('valid admission 500 and storage byte limits remain transactional; duplicates do not spend admission',async()=>{
- const c=setup();assert.equal((await send(c)).status,202);control(c).attempts=500;assert.equal((await send(c,body()+' ')).status,202);const p=fixture();p.owner.model='New';let r=await send(c,JSON.stringify(p));assert.equal(r.status,429);assert.equal((await r.json()).error,'rate_limited');assert.equal(control(c).records,1);control(c).hour--;control(c).bytes=+c.env.MAX_STORED_BYTES;r=await send(c,JSON.stringify(p));assert.equal((await r.json()).error,'storage_capacity');assert.equal(control(c).records,1);
+test('direct new-record cap 100 and storage byte limits remain transactional; duplicates do not spend admission; ticket budget 500 does not block direct',async()=>{
+ const c=setup();assert.equal((await send(c)).status,202);control(c).attempts=500;const q=fixture();q.owner.model='Unblocked';assert.equal((await send(c,JSON.stringify(q))).status,202);assert.equal(control(c).attempts,500);assert.equal(control(c).budget.directNew,2);control(c).budget.directNew=100;assert.equal((await send(c,body()+' ')).status,202);const p=fixture();p.owner.model='New';let r=await send(c,JSON.stringify(p));assert.equal(r.status,429);assert.equal((await r.json()).error,'rate_limited');assert.equal(control(c).records,2);assert.equal(control(c).budget.directNew,100);control(c).hour--;control(c).bytes=+c.env.MAX_STORED_BYTES;r=await send(c,JSON.stringify(p));assert.equal((await r.json()).error,'storage_capacity');assert.equal(control(c).records,2);
 });
 test('bounded legacy migration survives restart, repairs counters, preserves old variants and earliest provenance',async()=>{
  let c=setup();const first=await legacy(c,body(),'2025-01-01T00:00:00Z');for(let i=1;i<105;i++)await legacy(c,body()+' '.repeat(i));c.storage.data.set('control',{hour:Math.floor(Date.now()/3600000),attempts:0,rates:{},tickets:{},records:9999,bytes:999999});
@@ -87,9 +89,9 @@ test('KV success followed by failed durable acknowledgement repeats safely after
  assert.equal((await send(c)).status,503);const r=structuredClone(records(c)[0]);assert.equal(c.kv.size,1);assert(c.storage.data.has('mirror/'+r.id));
  c=setup(c.storage,c.kv);await repair(c);assert.deepEqual(JSON.parse(c.kv.get('pending/v1/'+r.id)),r);assert(!c.storage.data.has('mirror/'+r.id));assert.equal(control(c).records,1);
 });
-test('new admission budget is enforced at exactly 500 transactionally committed distinct records',async()=>{
- const c=setup();for(let i=0;i<500;i++){const p=fixture();p.owner.model='Synthetic '+i;assert.equal((await send(c,JSON.stringify(p),'198.51.100.'+i)).status,202);}
- const p=fixture();p.owner.model='Synthetic overflow';const r=await send(c,JSON.stringify(p),'203.0.113.200');assert.equal(r.status,429);assert.equal((await r.json()).error,'rate_limited');assert.equal(control(c).attempts,500);assert.equal(control(c).records,500);
+test('direct new-record budget is enforced at exactly 100 transactionally committed distinct records',async()=>{
+ const c=setup();for(let i=0;i<100;i++){const p=fixture();p.owner.model='Synthetic '+i;assert.equal((await send(c,JSON.stringify(p),'198.51.100.'+i)).status,202);}
+ const p=fixture();p.owner.model='Synthetic overflow';const r=await send(c,JSON.stringify(p),'203.0.113.200');assert.equal(r.status,429);assert.equal((await r.json()).error,'rate_limited');assert.equal(control(c).budget.directNew,100);assert.equal(control(c).attempts,0);assert.equal(control(c).records,100);
 });
 test('explicit administrator can archive/reclaim a damaged record that blocks reconciliation',async()=>{
  const c=setup(),r=await legacy(c,body());c.storage.data.get('record/'+r.id).rawJSON+='x';assert.equal((await send(c)).status,503);
