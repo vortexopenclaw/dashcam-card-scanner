@@ -10,7 +10,7 @@ const reasons:Record<string,string>={
   unsafe_entry_name:'unsafe entries were excluded',entry_metadata_failed:'file details could not be read',
   directory_open_failed:'folders could not be opened',entry_resource_limit:'the exceptional file-count guard was reached',
   directory_resource_limit:'the exceptional folder-count guard was reached',directory_depth_limit:'folders exceeded the supported nesting depth',
-  offline_placeholder_excluded:'offline files were excluded',video_open_failed:'video files could not be opened',
+  offline_placeholder_excluded:'offline files were excluded',macos_metadata_sidecar_excluded:'macOS metadata sidecar files were excluded',video_open_failed:'video files could not be opened',
   video_metadata_failed:'video file details could not be read',video_read_failed:'video files could not be read',
   video_container_unsupported:'video containers could not be measured',video_header_unmeasured:'video headers could not be measured',
   metadata_cohort_limit:'the recording-variation evidence guard was reached',
