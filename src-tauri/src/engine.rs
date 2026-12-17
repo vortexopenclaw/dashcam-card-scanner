@@ -596,6 +596,12 @@ impl<F: FnMut(Progress)> Walker<'_, F> {
                     }
                 }
             } else if meta.is_file() {
+                // macOS AppleDouble metadata sidecars (._name) are not camera files.
+                if name.to_string_lossy().starts_with("._") && meta.len() <= 65536 {
+                    issue(&mut self.report, "macos_metadata_sidecar_excluded", false);
+                    self.report.skipped += 1;
+                    continue;
+                }
                 if offline_placeholder(&meta) {
                     issue(&mut self.report, "offline_placeholder_excluded", true);
                     self.report.skipped += 1;

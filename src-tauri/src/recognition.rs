@@ -281,6 +281,30 @@ fn recognize_metadata_with_catalog<'a>(
 mod tests {
     use super::*;
     #[test]
+    fn neoline_layout_suggests_family_without_exact_model() {
+        use crate::engine::{Folder, Sample};
+        let camera = catalog().iter().find(|c| c.id == "neoline-9300s").unwrap();
+        assert_eq!((camera.manufacturer.as_str(), camera.model.as_str(), camera.channel_count), ("Neoline", "X-COP 9300s", 1));
+        let report = Report {
+            folders: vec![Folder {
+                path: "Driving".into(),
+                samples: vec![Sample { local_name: "INF_20300101_120000.MP4".into(), ..Sample::default() }],
+                ..Folder::default()
+            }],
+            ..Report::default()
+        };
+        for label in ["Untitled", "NO NAME"] {
+            let (value, exact) = recognize_metadata(Path::new(label), &report);
+            assert!(exact.is_none() && value.get("model").is_none(), "{value}");
+            assert_eq!(value["manufacturer"], "Neoline");
+            assert_eq!(value["confidence"], "pattern");
+            assert!(value["candidates"].as_array().unwrap().iter().any(|c| c["id"] == "neoline-9300s"));
+        }
+        for name in ["INF_20300101_120000.JPG", "INF_20300101_1200.MP4", "EVT_20300101_120000.MP4", "XINF_20300101_120000.MP4"] {
+            assert!(!pattern_matches(camera, name), "{name}");
+        }
+    }
+    #[test]
     fn e1_sibling_filename_hints_match_without_resolving_shared_identity() {
         use crate::engine::{Folder, Sample};
         for id in ["vantrue-e1-pro", "vantrue-e1-pro-s"] {

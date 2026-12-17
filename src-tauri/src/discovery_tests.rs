@@ -56,6 +56,7 @@ fn parse(s: &str) -> Discovery {
         format: "unknown".into(),
         encoding: "utf8".into(),
         size_bytes: s.len() as u64,
+        prefix_bytes: None,
     });
     d.parse("support-1", s);
     d
@@ -243,8 +244,9 @@ fn inventory_size_byte_file_source_caps_and_cancellation() {
     assert_eq!(d.coverage.inspected_files, 256);
     assert_eq!(d.coverage.uninspected_files, 4);
     assert_eq!(d.coverage.reasons["file_limit"], 4);
+    std::fs::write(root.join("big.mp4"), vec![0u8; 65537]).unwrap();
     let mut d = Discovery::default();
-    d.inspect(&dir, Path::new("file"), 65537, &AtomicBool::new(false));
+    d.inspect(&dir, Path::new("big.mp4"), 65537, &AtomicBool::new(false));
     assert_eq!(d.coverage.reasons["oversize"], 1);
     assert_eq!(d.coverage.bytes_read, 0);
     let mut d = Discovery::default();
@@ -369,4 +371,95 @@ fn unknown_paths_extensions_symlinks_and_changed_size() {
         std::os::unix::fs::symlink(root.join(".git"), root.join("ancestor")).unwrap();
         assert!(crate::engine::open_dir_secure(&root.join("ancestor/deep")).is_err());
     }
+}
+
+fn inspect_named(name: &str, bytes: &[u8]) -> Discovery {
+    let temp = physical_tempdir();
+    std::fs::write(temp.path().join(name), bytes).unwrap();
+    let root = crate::engine::safe_root(temp.path()).unwrap();
+    let dir = crate::engine::open_dir_secure(&root).unwrap();
+    let mut d = Discovery::default();
+    d.inspect(&dir, Path::new(name), bytes.len() as u64, &AtomicBool::new(false));
+    d
+}
+fn values(d: &Discovery) -> Vec<(String, String)> {
+    d.observations.iter().map(|o| (o.key.clone(), o.value.clone())).collect()
+}
+#[test]
+fn binary_support_retains_catalog_anchored_model_and_firmware_only() {
+    let mut bytes = vec![0u8, 1, 2, 3];
+    bytes.extend_from_slice(b"NEOLINE X-COP 9300s V1.0.3");
+    bytes.extend_from_slice(&[0, 0, 7]);
+    bytes.extend_from_slice(b"owner Jane Q Public 2030");
+    bytes.push(0);
+    let d = inspect_named("SYSINFO", &bytes);
+    let v = values(&d);
+    assert!(v.contains(&("embedded_manufacturer".into(), "Neoline".into())), "{v:?}");
+    assert!(v.contains(&("embedded_catalog_model".into(), "X-COP 9300s".into())), "{v:?}");
+    assert!(v.contains(&("embedded_firmware".into(), "V1.0.3".into())), "{v:?}");
+    assert!(!v.iter().any(|(_, x)| x.contains("Jane")));
+    assert!(d.observations.iter().all(|o| o.line > 0 && o.scope == "unbound"));
+    assert_eq!(d.sources[0].format, "binary");
+    assert!(!d.coverage.reasons.contains_key("unsupported_format"));
+}
+#[test]
+fn binary_support_keeps_uncatalogued_sibling_model_after_manufacturer() {
+    let mut bytes = vec![0u8];
+    bytes.extend_from_slice(b"Neoline X-COP 9100s 2.1.4");
+    bytes.push(0);
+    let v = values(&inspect_named("FW.BIN", &bytes));
+    assert!(v.contains(&("embedded_manufacturer".into(), "Neoline".into())), "{v:?}");
+    assert!(v.contains(&("embedded_model".into(), "X-COP 9100s".into())), "{v:?}");
+    assert!(v.contains(&("embedded_firmware".into(), "2.1.4".into())), "{v:?}");
+    assert!(!v.iter().any(|(k, _)| k == "embedded_catalog_model"));
+}
+#[test]
+fn binary_support_without_catalog_anchor_or_with_private_text_retains_nothing() {
+    for text in [&b"SERIAL ABC123456789 John Smith"[..], b"Neoline user@example.com", b"Neoline 192.168.1.10", b"Neoline 0123456789ABCDEF0123"] {
+        let mut bytes = vec![0u8];
+        bytes.extend_from_slice(text);
+        bytes.push(0);
+        let d = inspect_named("DATA", &bytes);
+        assert!(d.observations.iter().all(|o| o.key == "embedded_manufacturer"), "{:?}", values(&d));
+        assert!(!values(&d).iter().any(|(_, v)| v.contains('@') || v.contains("John") || v.contains("192.") || v.contains("0123")));
+    }
+    let d = inspect_named("DATA", b"\0\0\0SERIAL ABC John\0");
+    assert!(d.observations.is_empty());
+    assert_eq!(d.coverage.reasons["unsupported_format"], 1);
+}
+#[test]
+fn oversize_non_media_support_reads_bounded_prefix_only() {
+    let mut bytes = vec![0u8; 100_000];
+    bytes[10..36].copy_from_slice(b"NEOLINE X-COP 9300s V1.0.3");
+    bytes[70_000..70_016].copy_from_slice(b"Neoline Late X99");
+    let d = inspect_named("SETTING.DAT", &bytes);
+    assert_eq!(d.coverage.bytes_read, 65536);
+    assert_eq!(d.sources[0].prefix_bytes, Some(65536));
+    assert_eq!(d.sources[0].size_bytes, 100_000);
+    assert_eq!(d.coverage.reasons["prefix_only"], 1);
+    assert!(d.coverage.limited);
+    assert!(values(&d).contains(&("embedded_catalog_model".into(), "X-COP 9300s".into())));
+    assert!(!values(&d).iter().any(|(_, v)| v.contains("X99")));
+    // Media extensions and containers behind other names stay unread/unretained.
+    let d = inspect_named("clip.MP4", &bytes);
+    assert_eq!((d.coverage.bytes_read, d.sources.len(), d.coverage.reasons["oversize"]), (0, 0, 1));
+    let mut mp4 = vec![0u8, 0, 0, 24];
+    mp4.extend_from_slice(b"ftypisom");
+    mp4.resize(100_000, 0);
+    let d = inspect_named("disguised", &mp4);
+    assert!(d.sources.is_empty() && d.observations.is_empty());
+    assert_eq!(d.coverage.reasons["oversize"], 1);
+}
+#[test]
+fn appledouble_sidecars_are_excluded_from_inventory_without_limiting_it() {
+    let temp = physical_tempdir();
+    std::fs::create_dir(temp.path().join("Driving")).unwrap();
+    std::fs::write(temp.path().join("Driving/._INF_20300101_120000.MP4"), [0u8, 5, 22, 7, 0, 2, 0, 0]).unwrap();
+    std::fs::write(temp.path().join("Driving/notes.txt"), b"x").unwrap();
+    let r = crate::engine::scan(temp.path(), &AtomicBool::new(false), |_| {}).unwrap();
+    assert_eq!(r.issues["macos_metadata_sidecar_excluded"], 1);
+    assert!(!r.limited);
+    let driving = r.folders.iter().find(|f| f.path == "Driving").unwrap();
+    assert_eq!(driving.file_count, 1);
+    assert_eq!(r.discovery.unwrap().coverage.inventoried_candidates, 1);
 }

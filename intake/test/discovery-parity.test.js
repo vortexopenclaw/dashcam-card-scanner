@@ -29,3 +29,14 @@ test('inventory ordinals and explicit document locations, with strict coverage a
   const bad=structuredClone(d);bad.sources[0].id='support-258';bad.observations[0].sourceId='support-258';assert.throws(()=>validate(bad),/coverage/);
  }
 });
+test('embedded binary support keys and bounded prefix sources',()=>{
+ const d={version:1,sources:[{id:'support-1',format:'binary',encoding:'binary',sizeBytes:100000,prefixBytes:65536}],observations:[
+  {sourceId:'support-1',field:'manufacturer',key:'embedded_manufacturer',value:'Neoline',line:1,record:0,scope:'unbound'},
+  {sourceId:'support-1',field:'model',key:'embedded_catalog_model',value:'X-COP 9300s',line:1,record:0,scope:'unbound'},
+  {sourceId:'support-1',field:'firmware',key:'embedded_firmware',value:'V1.0.3',line:1,record:0,scope:'unbound'}],
+  coverage:{inventoriedCandidates:1,inspectedFiles:1,uninspectedFiles:0,retainedObservations:3,omittedObservations:0,bytesRead:65536,limited:true,multipleModelValues:false,reasons:{prefix_only:1}}};
+ assert.doesNotThrow(()=>validateDiscovery(d));
+ for(const mutate of [x=>x.sources[0].prefixBytes=65535,x=>x.sources[0].format='ini',x=>x.sources[0].sizeBytes=65536,x=>x.sources[0].sizeBytes=2e12,x=>delete x.sources[0].prefixBytes,x=>x.observations[1].value='user@example.com',x=>x.observations[0].key='embedded_owner',x=>x.coverage.limited=false]){
+  const bad=structuredClone(d);mutate(bad);assert.throws(()=>validateDiscovery(bad));
+ }
+});

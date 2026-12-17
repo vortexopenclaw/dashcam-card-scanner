@@ -27,6 +27,9 @@ pub struct Source {
     pub format: String,
     pub encoding: String,
     pub size_bytes: u64,
+    /// Bounded leading bytes read from an oversize non-media support file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefix_bytes: Option<u64>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -75,7 +78,9 @@ impl Default for Discovery {
 }
 fn field(key: &str) -> Option<&'static str> {
     Some(match key {
-        "manufacturer" | "make" | "vendor" | "brand" => "manufacturer",
+        "manufacturer" | "make" | "vendor" | "brand" | "embedded_manufacturer" => "manufacturer",
+        "embedded_model" | "embedded_catalog_model" => "model",
+        "embedded_firmware" => "firmware",
         "model" | "model_name" | "camera_model" | "device_model" | "product_model"
         | "dev_model" | "rear_model" | "inside_model" | "front_model" | "rc_model" => "model",
         "firmware" | "firmware_version" | "fw_version" | "fw" | "soft_version"
@@ -175,7 +180,88 @@ pub fn valid_value(kind: &str, key: &str, s: &str) -> bool {
         _ => false,
     }
 }
+const MEDIA_EXTENSIONS: &[&str] = &[
+    "mp4", "mov", "m4v", "avi", "ts", "mkv", "jpg", "jpeg", "png", "heic", "heif", "insv", "lrv", "mp3", "wav",
+];
+/// Case-insensitive match of `needle` in `hay` bounded by non-alphanumeric characters.
+fn token_at(hay: &str, needle: &str) -> Option<usize> {
+    if needle.is_empty() {
+        return None;
+    }
+    let (h, n) = (hay.as_bytes(), needle.as_bytes());
+    let mut start = 0;
+    while let Some(i) = hay[start..].to_ascii_lowercase().find(&needle.to_ascii_lowercase()) {
+        let i = start + i;
+        let before = i == 0 || !h[i - 1].is_ascii_alphanumeric();
+        let after = i + n.len() >= h.len() || !h[i + n.len()].is_ascii_alphanumeric();
+        if before && after {
+            return Some(i);
+        }
+        start = i + 1;
+    }
+    None
+}
 impl Discovery {
+    /// Printable ASCII runs from binary support data, anchored only on catalog
+    /// manufacturer or model names. No other text leaves this function.
+    fn embedded_strings(&mut self, id: &str, bytes: &[u8]) -> bool {
+        let cameras = crate::recognition::catalog();
+        let makers: BTreeSet<&str> = cameras.iter().map(|c| c.manufacturer.as_str()).collect();
+        let before = self.observations.len();
+        let mut kept = BTreeSet::new();
+        let mut line = 0usize;
+        for run in bytes.split(|b| !(0x20..=0x7e).contains(b)) {
+            if run.len() < 4 {
+                continue;
+            }
+            line += 1;
+            if kept.len() >= 6 {
+                break;
+            }
+            let Ok(text) = std::str::from_utf8(&run[..run.len().min(256)]) else { continue };
+            let maker = makers.iter().find_map(|m| token_at(text, m).map(|i| (*m, i)));
+            let catalog_model = cameras
+                .iter()
+                .filter(|c| maker.is_none_or(|(m, _)| m == c.manufacturer))
+                .filter(|c| c.model.chars().filter(char::is_ascii_alphanumeric).count() >= 4)
+                .find(|c| token_at(text, &c.model).is_some());
+            if maker.is_none() && catalog_model.is_none() {
+                continue;
+            }
+            let mut retain = |s: &mut Self, key: &str, value: &str| {
+                let kind = field(key).unwrap_or("");
+                if valid_value(kind, key, value) && kept.insert((key.to_owned(), value.to_owned())) {
+                    s.observe(id, key, value, line, 0);
+                }
+            };
+            let firmware = text
+                .split(|c: char| c.is_ascii_whitespace() || c == ',' || c == ';' || c == '=' || c == ':')
+                .find(|t| valid_value("firmware", "embedded_firmware", t));
+            if let Some((m, i)) = maker {
+                retain(self, "embedded_manufacturer", m);
+                if catalog_model.is_none() {
+                    // Model text following the manufacturer, before any version token.
+                    let rest = text[i + m.len()..].trim_start_matches(|c: char| !c.is_ascii_alphanumeric());
+                    let tokens: Vec<&str> = rest
+                        .split_ascii_whitespace()
+                        .take_while(|t| !valid_value("firmware", "embedded_firmware", t))
+                        .take(4)
+                        .collect();
+                    let candidate = tokens.join(" ");
+                    if valid_value("model", "embedded_model", &candidate) {
+                        retain(self, "embedded_model", &candidate);
+                    }
+                }
+            }
+            if let Some(c) = catalog_model {
+                retain(self, "embedded_catalog_model", &c.model);
+            }
+            if let Some(f) = firmware {
+                retain(self, "embedded_firmware", f);
+            }
+        }
+        self.observations.len() > before
+    }
     fn reason(&mut self, r: &str) {
         *self.coverage.reasons.entry(r.into()).or_default() += 1;
         self.coverage.limited = true;
@@ -330,11 +416,19 @@ impl Discovery {
             self.reason("file_limit");
             return;
         }
-        if size > 65536 {
+        let media = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
+            .is_some_and(|e| MEDIA_EXTENSIONS.contains(&e.as_str()));
+        if size > 65536 && media {
             self.reason("oversize");
             return;
         }
-        if self.coverage.bytes_read + size as usize > 4 * 1024 * 1024 {
+        // Oversize non-media support files: bounded leading bytes, strings only.
+        let prefix = size > 65536;
+        let limit = size.min(65536);
+        if self.coverage.bytes_read + limit as usize > 4 * 1024 * 1024 {
             self.reason("byte_limit");
             return;
         }
@@ -355,13 +449,13 @@ impl Discovery {
                 return Err("changed_source");
             }
             let mut bytes = Vec::new();
-            let read = f.by_ref().take(size).read_to_end(&mut bytes);
+            let read = f.by_ref().take(limit).read_to_end(&mut bytes);
             self.coverage.bytes_read += bytes.len();
             read.map_err(|_| "read_error")?;
             after_read();
             let after = f.metadata().map_err(|_| "read_error")?;
             let named = dir.symlink_metadata(path).map_err(|_| "changed_source")?;
-            if !same(&opened, &after) || !same(&after, &named) || bytes.len() as u64 != size {
+            if !same(&opened, &after) || !same(&after, &named) || bytes.len() as u64 != limit {
                 return Err("changed_source");
             }
             Ok(bytes)
@@ -405,15 +499,39 @@ impl Discovery {
                 self.reason("observation_limit");
             }
         }
+        if prefix && format != "binary" && format != "unknown" {
+            // A media/archive container behind a non-media extension: not a support file.
+            self.reason("oversize");
+            return;
+        }
         if self.sources.len() < 128 {
             self.sources.push(Source {
                 id: id.clone(),
                 format: format.clone(),
                 encoding: encoding.into(),
                 size_bytes: size,
+                prefix_bytes: prefix.then_some(limit),
             });
         } else {
             self.reason("observation_limit");
+        }
+        if prefix {
+            self.reason("prefix_only");
+        }
+        if format == "binary" || prefix {
+            // Binary or partially read: closed-vocabulary embedded strings only.
+            if format != "binary" {
+                format = "binary".into();
+                encoding = "binary";
+                if let Some(s) = self.sources.iter_mut().find(|s| s.id == id) {
+                    s.format = format.clone();
+                    s.encoding = encoding.into();
+                }
+            }
+            if !self.embedded_strings(&id, &bytes) {
+                self.reason("unsupported_format");
+            }
+            return;
         }
         if encoding == "binary" {
             self.reason("unsupported_format");
@@ -485,7 +603,7 @@ fn same(a: &cap_std::fs::Metadata, b: &cap_std::fs::Metadata) -> bool {
 #[cfg(test)]
 pub(crate) fn fuzz_parse(text: &str) -> Discovery {
     let mut d = Discovery::default();
-    d.sources.push(Source { id: "support-1".into(), format: "unknown".into(), encoding: "utf8".into(), size_bytes: text.len() as u64 });
+    d.sources.push(Source { id: "support-1".into(), format: "unknown".into(), encoding: "utf8".into(), size_bytes: text.len() as u64, prefix_bytes: None });
     d.parse("support-1", text);
     d
 }
