@@ -69,7 +69,7 @@ struct ModelStamp {
         guard CommandLine.arguments.count == 3,
               let data = CommandLine.arguments[1].data(using: .utf8),
               let stamps = try? JSONDecoder().decode([String].self, from: data),
-              stamps.count <= 100, stamps.allSatisfy({ $0.count <= 100 }) else { _exit(2) }
+              stamps.count <= 256, stamps.allSatisfy({ $0.count <= 100 }) else { _exit(2) }
         // Fail closed before touching untrusted video or calling Apple's decoder.
         // The parent constructs the profile from its validated native selection.
         var sandboxError: UnsafeMutablePointer<CChar>? = nil
