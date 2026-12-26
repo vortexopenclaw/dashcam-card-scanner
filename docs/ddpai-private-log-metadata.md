@@ -9,7 +9,7 @@ is introduced. Native card scans are read-only.
 Only direct `DCIM/207log/ui/ui_<14 digits>_<3 digits>.log` files are eligible.
 The selected source and directory chain use capability-based no-follow opens;
 files must be regular, not links/reparse points, and are opened nonblocking.
-Limits: 512 directory entries, 32 files, 512 KiB/file, 4 MiB total, 16 KiB/line,
+Limits: 512 directory entries, 32 files, 512 KiB/file (16 MiB total), 16 KiB/line,
 32 retained component observations. Cancellation is checked throughout. The
 reader takes a bounded extra byte to detect truncation. Unread/invalid evidence
 sets `limited`; only actually parsed excess observations increment omissions.

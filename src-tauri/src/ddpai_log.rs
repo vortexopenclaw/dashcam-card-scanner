@@ -435,7 +435,9 @@ fn read_directory(
         names.truncate(32);
         c.limited = true;
     }
-    let mut budget = 4 * 1024 * 1024usize;
+    // Every one of the 32 files may be a full fixed-size logger buffer; a smaller
+    // budget would veto the identity on cards whose logs are complete and agree.
+    let mut budget = 32 * 512 * 1024usize;
     for name in names {
         if cancel.load(Ordering::Relaxed) || budget == 0 {
             c.limited = true;

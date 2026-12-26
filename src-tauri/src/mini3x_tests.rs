@@ -28,6 +28,29 @@ fn mini3x_exact_product_bounded_padding_and_private_projection() {
     let (rows,c) = read(t.path(), &AtomicBool::new(false));
     assert!(rows.is_empty()); assert!(c.unwrap().limited);
 }
+#[test]
+fn mini3x_full_logger_buffers_are_all_read_up_to_the_file_cap() {
+    let t = tempfile::Builder::new().tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let dir = t.path().join("DCIM/207log");
+    std::fs::create_dir_all(&dir).unwrap();
+    let write = |i: usize, model: &str| {
+        let mut bytes = fixture(model).into_bytes();
+        bytes.resize(512000, 0);
+        std::fs::write(dir.join(format!("20300101120000_{i:03}.log")), bytes).unwrap();
+    };
+    let scan = || crate::engine::scan(t.path(), &AtomicBool::new(false), |_| {}).unwrap();
+    (0..32).for_each(|i| write(i, "DDPAI DM003_Overseas_V2"));
+    let r = scan();
+    let c = r.component_metadata_coverage.as_ref().unwrap();
+    assert_eq!((c.inspected_files, c.limited), (32, false));
+    assert_eq!(recognition(&r).unwrap()["model"], "MINI3X");
+    // A disagreeing last file is now read and still vetoes; so does a 33rd file.
+    write(31, "Unknown sibling");
+    assert!(recognition(&scan()).unwrap().get("model").is_none());
+    write(31, "DDPAI DM003_Overseas_V2");
+    write(32, "DDPAI DM003_Overseas_V2");
+    assert!(recognition(&scan()).unwrap().get("model").is_none());
+}
 #[cfg(unix)]
 #[test]
 fn mini3x_root_product_symlink_is_not_identity() {
