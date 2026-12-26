@@ -66,7 +66,7 @@ fn recognition_from_stamp(
 }
 
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, path::Path, sync::LazyLock};
+use std::{collections::BTreeMap, path::Path, sync::{Arc, LazyLock}};
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Camera {
@@ -106,19 +106,36 @@ fn normalized(s: &str) -> String {
         .flat_map(char::to_lowercase)
         .collect()
 }
+/// Compiled once per distinct catalog pattern: recognition tests every camera
+/// against every retained sample. Only catalog patterns reach this cache.
+fn compiled(pattern: &str) -> Option<Arc<regex::Regex>> {
+    static CACHE: LazyLock<std::sync::Mutex<BTreeMap<String, Option<Arc<regex::Regex>>>>> =
+        LazyLock::new(Default::default);
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(regex) = cache.get(pattern) {
+        return regex.clone();
+    }
+    #[cfg(test)]
+    COMPILES.with(|n| n.set(n.get() + 1));
+    let regex = regex::Regex::new(pattern).ok().map(Arc::new);
+    cache.insert(pattern.to_owned(), regex.clone());
+    regex
+}
+#[cfg(test)]
+thread_local!(static COMPILES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
 fn pattern_matches(camera: &Camera, name: &str) -> bool {
     name.len() <= 256
         && camera
             .patterns
             .iter()
-            .any(|p| regex::Regex::new(&p.pattern).is_ok_and(|r| r.is_match(name)))
+            .any(|p| compiled(&p.pattern).is_some_and(|r| r.is_match(name)))
 }
 pub fn sample_hints(camera: &Camera, name: &str) -> (Option<String>, Option<String>) {
     for p in &camera.patterns {
         if name.len() > 256 {
             break;
         }
-        let Ok(re) = regex::Regex::new(&p.pattern) else {
+        let Some(re) = compiled(&p.pattern) else {
             continue;
         };
         let Some(c) = re.captures(name) else { continue };
@@ -280,6 +297,21 @@ fn recognize_metadata_with_catalog<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn catalog_patterns_compile_once_not_per_camera_and_sample() {
+        let match_all = || {
+            for name in ["personal.MP4", "20300101_120000_00001_N_A.MP4"] {
+                for camera in catalog() {
+                    pattern_matches(camera, name);
+                    sample_hints(camera, name);
+                }
+            }
+        };
+        match_all();
+        let compiles = COMPILES.with(|n| n.get());
+        match_all();
+        assert_eq!(COMPILES.with(|n| n.get()), compiles);
+    }
     #[test]
     fn neoline_layout_suggests_family_without_exact_model() {
         use crate::engine::{Folder, Sample};
