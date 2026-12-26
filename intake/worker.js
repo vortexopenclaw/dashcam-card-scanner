@@ -55,6 +55,9 @@ window.ready=()=>{if(!/^[a-f0-9]{64}$/.test(hash)){output.textContent='Invalid h
 </script><script nonce="${nonce}" src="https://challenges.cloudflare.com/turnstile/v0/api.js?onload=ready&render=explicit" async defer></script>`;
  return new Response(html,{headers:{'content-type':'text/html; charset=utf-8','cache-control':'no-store','referrer-policy':'no-referrer','x-content-type-options':'nosniff','content-security-policy':`default-src 'none'; script-src 'nonce-${nonce}' https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; connect-src 'self' https://challenges.cloudflare.com; style-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`}});
 }
+// Only failures of the request itself are 400/413. Anything untagged is an outage
+// (Durable Object reset, siteverify timeout, ...) and must stay retryable: 503.
+async function requestCheck(check){try{return await check();}catch(e){throw e.message==='payload_too_large'?fail(e.message,413):fail('invalid_request',400);}}
 export default {async fetch(req,env){try{
  const url=new URL(req.url); if(!['/challenge','/ticket','/submit','/submit-direct'].includes(url.pathname))return reply({error:'not_found'},404);
  if(!configured(env,url.pathname!=='/submit-direct'))return reply({error:'disabled_or_unconfigured'},503);
@@ -66,9 +69,9 @@ export default {async fetch(req,env){try{
  const ip=req.headers.get('cf-connecting-ip'); if(!ip)return reply({error:'missing_edge_ip'},403);
  const fingerprint=await sha256(env.IP_SALT+':'+Math.floor(Date.now()/86400000)+':'+clientKey(ip));
  await gate(env,'attempt',{fingerprint,kind:url.pathname});
- const bytes=await readBytes(req,url.pathname==='/ticket'?4096:MAX_BODY);
+ const bytes=await requestCheck(()=>readBytes(req,url.pathname==='/ticket'?4096:MAX_BODY));
  if(url.pathname==='/ticket'){
-  const p=parse(bytes);exact(p,['hash','turnstile']);if(typeof p.hash!=='string'||p.hash.length!==64||!HASH.test(p.hash)||typeof p.turnstile!=='string'||!p.turnstile.length||p.turnstile.length>2048)throw Error('invalid_challenge');
+  const p=await requestCheck(()=>{const p=parse(bytes);exact(p,['hash','turnstile']);if(typeof p.hash!=='string'||p.hash.length!==64||!HASH.test(p.hash)||typeof p.turnstile!=='string'||!p.turnstile.length||p.turnstile.length>2048)throw Error('invalid_challenge');return p;});
   const r=await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify',{method:'POST',body:new URLSearchParams({secret:env.TURNSTILE_SECRET,response:p.turnstile}),signal:AbortSignal.timeout(10000)});
   if(!r.ok)throw Object.assign(Error('challenge_unavailable'),{status:503});const v=await r.json();
   if(v.success!==true||v.hostname!==new URL(env.ORIGIN).hostname||v.action!=='scanner_upload')return reply({error:'challenge_failed'},403);
@@ -76,12 +79,12 @@ export default {async fetch(req,env){try{
  }
  const direct=url.pathname==='/submit-direct';
  const ticket=req.headers.get('authorization')?.match(/^Bearer ([a-f0-9]{64})$/)?.[1];if(!direct&&!ticket)return reply({error:'invalid_ticket'},401);
- const report=validate(parse(bytes)), hash=await sha256(bytes);
+ const report=await requestCheck(()=>validate(parse(bytes))), hash=await sha256(bytes);
  const result=await gate(env,direct?'store-direct':'redeem',{...(direct?{}:{ticketHash:await sha256(ticket)}),hash,report,rawJSON:new TextDecoder().decode(bytes)});
  // Receipt identifies this client's exact prepared bytes, not the first record's
  // hash. Semantic retries do not create aliases or overwrite original provenance.
  return reply({id:hash,status:'pending',duplicate:result.duplicate},202);
- }catch(e){return reply({error:e.status?e.message:(e.message==='payload_too_large'?'payload_too_large':'invalid_request')},e.status||(e.message==='payload_too_large'?413:400));}}};
+ }catch(e){return reply({error:e.status?e.message:'service_unavailable'},e.status||503);}}};
 const fail=(message,status)=>Object.assign(Error(message),{status});
 const sizeOf=r=>new TextEncoder().encode(JSON.stringify(r)).length;
 const PAGE=50;
