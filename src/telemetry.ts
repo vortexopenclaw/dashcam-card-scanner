@@ -14,8 +14,17 @@ declare const __APP_VERSION__: string;
 export const release = (): string => `dashcam-card-scanner@${typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '0.0.0'}`;
 const environment = (): string => (import.meta.env?.PROD ? 'production' : 'development');
 
-const HOME_PATH = /(\/Users\/|\/home\/|[A-Za-z]:\\{1,2}Users\\{1,2}|[A-Za-z]:\/Users\/)[^/\\\s"'<>:]+/gi;
-const VOLUME_PATH = /(\/Volumes\/|\/media\/[^/\s"']+\/|\/run\/media\/[^/\s"']+\/)[^/\s"'<>]+/g;
+// One user, volume or share name: runs to the next path separator, quote, line
+// end or closing `:`/`'`, because names may contain spaces and other text after
+// an unterminated name cannot be told apart from it. `<serial>`-style
+// placeholders left by earlier passes are part of the name.
+// Keep these patterns identical to src-tauri/src/telemetry.rs.
+const NAME_CHAR = String.raw`(?:[^\s/\\"'<>:]|[':][^\s/\\"'<>:,;.)\]}]|<[a-z]+>)`;
+const pathRegex = (prefix: string, flags: string): RegExp => new RegExp(String.raw`${prefix}${NAME_CHAR}(?:[^\S\r\n]*${NAME_CHAR})*`, flags);
+// No drive letter is required: it also covers `\\server\Users\name`.
+const HOME_PATH = pathRegex(String.raw`(/home/|[/\\]{1,2}Users[/\\]{1,2})`, 'gi');
+const VOLUME_PATH = pathRegex(String.raw`(/Volumes/|/media/[^/\s"']+/|/run/media/[^/\s"']+/)`, 'g');
+const UNC_PATH = pathRegex(String.raw`(^|[\s"'(\[=,])(\\{2,4}(?:\?\\{1,2}UNC\\{1,2})?)[^\s/\\"'<>:?.][^\s/\\"'<>:?]*(\\{1,2})`, 'gi');
 const MEDIA_FILE = /\b([^\s/\\"'<>:|?*]+)\.(mp4|mov|avi|mkv|ts|m4v|3gp|h264|h265|hevc|jpe?g|png|heic|nmea|gpx|kml|gps|dat|thm)\b/gi;
 const GPS_PAIR = /[-+]?\d{1,3}\.\d{3,}\s*[,; ]\s*[-+]?\d{1,3}\.\d{3,}/g;
 const GPS_DMS = /\d{1,3}°\s*\d{1,2}['′]\s*[\d.]+["″]?\s*[NSEW]/g;
@@ -35,17 +44,20 @@ function shortHash(text: string): string {
 }
 
 export function scrubPaths(text: string): string {
-  return text.replace(HOME_PATH, '$1<user>').replace(VOLUME_PATH, '$1<volume>');
+  return text.replace(HOME_PATH, '$1<user>').replace(VOLUME_PATH, '$1<volume>').replace(UNC_PATH, '$1$2<host>$3<volume>');
 }
 
 export function scrubText(text: string): string {
-  return scrubPaths(text)
+  // Values first: a path name runs to the next separator and could otherwise
+  // swallow the label (or half of the pair) that identifies the value after it.
+  const values = text
     .replace(NMEA, '<nmea>')
     .replace(GPS_DMS, '<gps>')
     .replace(GPS_PAIR, '<gps>')
     .replace(MAC_ADDR, '<mac>')
     .replace(SERIAL_LABELLED, '$1$2<serial>')
-    .replace(SERIAL_TOKEN, t => (/\d/.test(t) && /[A-Z]/.test(t) ? '<serial>' : t))
+    .replace(SERIAL_TOKEN, t => (/\d/.test(t) && /[A-Z]/.test(t) ? '<serial>' : t));
+  return scrubPaths(values)
     .replace(MEDIA_FILE, (whole, stem: string, ext: string) => {
       // `.ts` is also TypeScript; only digit-heavy names are treated as MPEG-TS.
       const tsSource = ext.toLowerCase() === 'ts' && (stem.match(/\d/g)?.length ?? 0) < 4;
