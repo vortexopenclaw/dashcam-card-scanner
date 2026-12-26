@@ -174,12 +174,25 @@ pub fn run_startup_test_triggers() {
 
 // ---------------------------------------------------------------- scrubbing
 
-static HOME_PATH: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?i)(/Users/|/home/|[A-Z]:\\{1,2}Users\\{1,2}|[A-Z]:/Users/)[^/\\\s"'<>:]+"#)
-        .unwrap()
-});
+/// One user, volume or share name: runs to the next path separator, quote,
+/// line end or closing `:`/`'`, because names may contain spaces and other text
+/// after an unterminated name cannot be told apart from it. `<serial>`-style
+/// placeholders left by earlier passes are part of the name.
+/// Keep these patterns identical to src/telemetry.ts.
+const NAME_CHAR: &str = r#"(?:[^\s/\\"'<>:]|[':][^\s/\\"'<>:,;.)\]}]|<[a-z]+>)"#;
+fn path_regex(prefix: &str) -> Regex {
+    Regex::new(&format!(r"{prefix}{NAME_CHAR}(?:[^\S\r\n]*{NAME_CHAR})*")).unwrap()
+}
+// No drive letter is required: it also covers `\\server\Users\name`.
+static HOME_PATH: LazyLock<Regex> =
+    LazyLock::new(|| path_regex(r"(?i)(/home/|[/\\]{1,2}Users[/\\]{1,2})"));
 static VOLUME_PATH: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(/Volumes/|/media/[^/\s"']+/|/run/media/[^/\s"']+/)[^/\s"'<>]+"#).unwrap()
+    path_regex(r#"(/Volumes/|/media/[^/\s"']+/|/run/media/[^/\s"']+/)"#)
+});
+static UNC_PATH: LazyLock<Regex> = LazyLock::new(|| {
+    path_regex(
+        r#"(?i)(^|[\s"'(\[=,])(\\{2,4}(?:\?\\{1,2}UNC\\{1,2})?)[^\s/\\"'<>:?.][^\s/\\"'<>:?]*(\\{1,2})"#,
+    )
 });
 static MEDIA_FILE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\b([^\s/\\\x22'<>:|?*]+)\.(mp4|mov|avi|mkv|ts|m4v|3gp|h264|h265|hevc|jpe?g|png|heic|nmea|gpx|kml|gps|dat|thm)\b")
@@ -258,6 +271,7 @@ fn short_hash(text: &str) -> String {
 pub fn scrub_paths(text: &str) -> String {
     let text = HOME_PATH.replace_all(text, "${1}<user>");
     let text = VOLUME_PATH.replace_all(&text, "${1}<volume>");
+    let text = UNC_PATH.replace_all(&text, "${1}${2}<host>${3}<volume>");
     match &*LOCAL_USER {
         Some(user) => user.replace_all(&text, "<user>").into_owned(),
         None => text.into_owned(),
@@ -266,8 +280,9 @@ pub fn scrub_paths(text: &str) -> String {
 
 /// Full free-text scrubbing.
 pub fn scrub_text(text: &str) -> String {
-    let text = scrub_paths(text);
-    let text = NMEA.replace_all(&text, "<nmea>");
+    // Values first: a path name runs to the next separator and could otherwise
+    // swallow the label (or half of the pair) that identifies the value after it.
+    let text = NMEA.replace_all(text, "<nmea>");
     let text = GPS_DMS.replace_all(&text, "<gps>");
     let text = GPS_PAIR.replace_all(&text, "<gps>");
     let text = MAC_ADDR.replace_all(&text, "<mac>");
@@ -282,6 +297,7 @@ pub fn scrub_text(text: &str) -> String {
             token.to_string()
         }
     });
+    let text = scrub_paths(&text);
     MEDIA_FILE
         .replace_all(&text, |c: &Captures| {
             let (stem, ext) = (&c[1], &c[2]);
@@ -404,6 +420,41 @@ mod tests {
         assert!(out.contains(".mov"));
         assert!(out.contains("<gps>"));
         assert!(out.contains("<serial>"));
+    }
+
+    // Same cases as tests/telemetry.test.ts.
+    #[test]
+    fn scrubs_whole_names_containing_spaces() {
+        for (input, expected) in [
+            (r"C:\Users\John Smith\AppData\Local\app.exe", r"C:\Users\<user>\AppData\Local\app.exe"),
+            (r"C:\\Users\\John Smith\\AppData", r"C:\\Users\\<user>\\AppData"),
+            ("C:/Users/John Smith/AppData", "C:/Users/<user>/AppData"),
+            (r"\\?\C:\Users\John Smith\AppData", r"\\?\C:\Users\<user>\AppData"),
+            ("/Users/John Smith/Library/x.log", "/Users/<user>/Library/x.log"),
+            ("/Volumes/John Smith Card/DCIM", "/Volumes/<volume>/DCIM"),
+            ("/Volumes/John's Smith Card/DCIM", "/Volumes/<volume>/DCIM"),
+            ("/run/media/pi/John Smith Card/DCIM", "/run/media/pi/<volume>/DCIM"),
+            (r"\\nas\John Smith\DCIM", r"\\<host>\<volume>\DCIM"),
+            (r"\\nas\Users\John Smith\DCIM", r"\\<host>\<volume>\<user>\DCIM"),
+            (r"\\?\UNC\nas\John Smith\DCIM", r"\\?\UNC\<host>\<volume>\DCIM"),
+            // Several paths in one message, and names that end the message.
+            (r"copy C:\Users\John Smith to C:\Users\Ann Smith\x", r"copy C:\Users\<user>:\Users\<user>\x"),
+            ("from /Users/John Smith to /Volumes/John Smith", "from /Users/<user> /Volumes/<volume>"),
+            (r"from /Volumes/John Smith to \\nas\John Smith", r"from /Volumes/<volume> \\<host>\<volume>"),
+            ("open '/Volumes/John Smith': denied", "open '/Volumes/<volume>': denied"),
+            ("/Volumes/John Smith: Permission denied", "/Volumes/<volume>: Permission denied"),
+        ] {
+            assert_eq!(scrub_paths(input), expected);
+            assert_eq!(scrub_paths(expected), expected, "second pass");
+            assert!(!scrub_text(input).contains("Smith"), "{input}");
+        }
+        // The longer name match must not hide values that follow it.
+        let out = scrub_text("/Volumes/John Smith SN: XJ-99812 on /Volumes/B C at 37.774929,-122.419416");
+        for leaked in ["John", "Smith", "XJ-99812", "37.77", "122.41"] {
+            assert!(!out.contains(leaked), "{leaked} leaked in {out}");
+        }
+        let out = scrub_text("/Volumes/Smith A229P2304001234 Card/DCIM");
+        assert_eq!(out, "/Volumes/<volume>/DCIM");
     }
 
     #[test]

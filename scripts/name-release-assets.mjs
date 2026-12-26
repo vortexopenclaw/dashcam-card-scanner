@@ -41,6 +41,12 @@ export function rewriteManifest(manifest,repo,tag,names){
  }
  return rewritten;
 }
+// Re-running the workflow for an unchanged version uploads the original names
+// again next to the assets renamed by the previous run: those renamed ones are stale.
+export function staleAssets(assets,names){
+ const uploaded=new Set(assets.filter(a=>names[a.name]&&names[a.name]!==a.name).map(a=>names[a.name]));
+ return assets.filter(a=>uploaded.has(a.name));
+}
 function main(){
  const repo=process.env.GITHUB_REPOSITORY,id=process.env.RELEASE_ID;
  assert.match(repo??'',/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/);assert.match(id??'',/^\d+$/);
@@ -48,11 +54,13 @@ function main(){
  const release=api(`releases/${id}`);assert.equal(release.draft,true,'Never rename published assets');
  const version=JSON.parse(readFileSync('package.json','utf8')).version;assert.equal(release.tag_name,'v'+version);
  const names=assetNames(version),expected=new Set(Object.values(names));
- assert.equal(release.assets.length,expected.size);
  for(const asset of release.assets)assert(names[asset.name]||expected.has(asset.name),'Unknown release asset');
+ const stale=staleAssets(release.assets,names);release.assets=release.assets.filter(a=>!stale.includes(a));
+ assert.equal(release.assets.length,expected.size);
  const current=release.assets.find(a=>a.name==='latest.json');assert(current);
  const manifest=JSON.parse(execFileSync('gh',['api',`repos/${repo}/releases/assets/${current.id}`,'-H','Accept: application/octet-stream'],{encoding:'utf8'}));
  const rewritten=rewriteManifest(manifest,repo,release.tag_name,names);
+ for(const asset of stale)execFileSync('gh',['api','-X','DELETE',`repos/${repo}/releases/assets/${asset.id}`],{stdio:'pipe'});
  for(const asset of release.assets){const name=names[asset.name]??asset.name;api(`releases/assets/${asset.id}`,{name,label:label(name)});}
  const dir=mkdtempSync(join(tmpdir(),'scanner-release-names-'));
  try{const path=join(dir,'latest.json');writeFileSync(path,JSON.stringify(rewritten,null,2)+'\n');execFileSync('gh',['release','upload',release.tag_name,path,'--clobber','-R',repo],{stdio:'pipe'});}finally{rmSync(dir,{recursive:true,force:true});}

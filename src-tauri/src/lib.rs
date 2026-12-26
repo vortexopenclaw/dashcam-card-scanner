@@ -244,13 +244,42 @@ fn reviewed(s: &AppState, token: &str) -> Result<(Review, PathBuf), String> {
         .ok_or("Review is stale. Prepare it again.")?;
     Ok((r.clone(), d.source.clone().ok_or("No source")?))
 }
+/// Only a definitely absent source counts as ejected; every other error fails closed.
+fn source_ejected(source: &Path) -> bool {
+    std::fs::symlink_metadata(source).is_err_and(|e| {
+        // Windows reports an empty card reader as ERROR_NOT_READY.
+        e.kind() == std::io::ErrorKind::NotFound
+            || (cfg!(windows) && e.raw_os_error() == Some(21))
+    })
+}
 pub fn export_new(source: &Path, target: &Path, bytes: &[u8]) -> Result<(), String> {
+    export_checked(source, target, bytes, || {
+        volumes::discover().into_iter().map(|c| c.path.into()).collect()
+    })
+}
+fn export_checked(
+    source: &Path,
+    target: &Path,
+    bytes: &[u8],
+    cards: impl FnOnce() -> Vec<PathBuf>,
+) -> Result<(), String> {
     let parent = target.parent().ok_or("Choose an export folder.")?;
     let parent = engine::safe_root(parent)?;
-    let source = engine::safe_root(source)?;
+    if source_ejected(source) {
+        // The prepared report no longer needs the card, but the card may be back
+        // under another mount point: then no camera card is a valid destination.
+        for card in cards() {
+            reject_inside(&card, &parent)?;
+        }
+    } else {
+        reject_inside(&engine::safe_root(source)?, &parent)?;
+    }
+    write_export(&parent, target, bytes)
+}
+fn reject_inside(source: &Path, parent: &Path) -> Result<(), String> {
     // Compare filesystem identity, not just string case/prefix (APFS and NTFS may be case-insensitive).
     let source_handle =
-        same_file::Handle::from_path(&source).map_err(|_| "Source identity unavailable")?;
+        same_file::Handle::from_path(source).map_err(|_| "Source identity unavailable")?;
     let mut inside = false;
     for ancestor in parent.ancestors() {
         let handle = same_file::Handle::from_path(ancestor)
@@ -265,6 +294,9 @@ pub fn export_new(source: &Path, target: &Path, bytes: &[u8]) -> Result<(), Stri
             "Export must be outside the source folder. No source writes are allowed.".into(),
         );
     }
+    Ok(())
+}
+fn write_export(parent: &Path, target: &Path, bytes: &[u8]) -> Result<(), String> {
     let name = target.file_name().ok_or("Choose a filename.")?;
     let name_text = name
         .to_str()
@@ -287,7 +319,7 @@ pub fn export_new(source: &Path, target: &Path, bytes: &[u8]) -> Result<(), Stri
     {
         return Err("Unsafe filename".into());
     }
-    let dir = engine::open_dir_secure(&parent)?;
+    let dir = engine::open_dir_secure(parent)?;
     let mut options = cap_std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     // Do not overwrite existing files or follow existing links/hardlinks.
@@ -992,6 +1024,31 @@ mod tests {
         assert_eq!(std::fs::read(&p).unwrap(), b"safe");
         assert!(export_new(source.path(), &p, b"bad").is_err());
         assert_eq!(std::fs::read(&p).unwrap(), b"safe");
+    }
+    #[test]
+    fn export_works_after_eject_but_never_onto_a_remounted_card() {
+        let root = tempfile::Builder::new()
+            .tempdir_in(std::env::temp_dir().canonicalize().unwrap())
+            .unwrap();
+        let [ejected, remounted, dest] = ["CARD", "CARD 1", "dest"].map(|n| root.path().join(n));
+        std::fs::create_dir_all(remounted.join("DCIM")).unwrap();
+        std::fs::create_dir(&dest).unwrap();
+        let cards = || vec![remounted.clone()];
+        export_checked(&ejected, &dest.join("ok.json"), b"safe", cards).unwrap();
+        assert_eq!(std::fs::read(dest.join("ok.json")).unwrap(), b"safe");
+        for folder in [&remounted, &remounted.join("DCIM")] {
+            let target = folder.join("bad.json");
+            assert!(export_checked(&ejected, &target, b"bad", cards).is_err());
+            assert!(!target.exists());
+        }
+        // Existing-file and filename rules still apply without a source.
+        assert!(export_checked(&ejected, &dest.join("ok.json"), b"bad", cards).is_err());
+        assert!(export_checked(&ejected, &dest.join("NUL.json"), b"bad", cards).is_err());
+        // A source that exists but cannot be verified still blocks the export.
+        let file = root.path().join("not-a-folder");
+        std::fs::write(&file, b"x").unwrap();
+        assert!(export_checked(&file, &dest.join("no.json"), b"bad", cards).is_err());
+        assert!(export_checked(&file.join("child"), &dest.join("no.json"), b"bad", cards).is_err());
     }
     #[test]
     fn placeholder_updater_fails_closed() {

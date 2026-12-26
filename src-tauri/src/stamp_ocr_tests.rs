@@ -185,3 +185,10 @@ fn actual_native_decoder_and_vision() {
             .is_none());
     }
 }
+#[test]
+fn helper_stamp_limit_covers_the_whole_catalog() {
+    let helper = include_str!("../native/ModelStamp.swift");
+    let (_, rest) = helper.split_once("stamps.count <= ").unwrap();
+    let limit: usize = rest.split(',').next().unwrap().parse().unwrap();
+    assert!(catalog().len() <= limit);
+}

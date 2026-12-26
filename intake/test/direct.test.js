@@ -56,3 +56,15 @@ test('direct still fails closed on origin, enable, bindings, quotas, content typ
  for(const method of ['GET','PUT','DELETE'])assert.equal((await worker.fetch(new Request(c.env.ORIGIN+'/submit-direct',{method}),c.env)).status,405);
  for(const headers of [{'content-type':'text/plain','cf-connecting-ip':'192.0.2.1'},{'content-type':'application/json'}])assert.equal((await worker.fetch(new Request(c.env.ORIGIN+'/submit-direct',{method:'POST',headers,body:body()}),c.env)).status,headers['cf-connecting-ip']?400:403);
 });
+test('gate and siteverify outages are 503 without internals; bad requests stay 400/413',async t=>{
+ const unavailable=async r=>{assert.equal(r.status,503);assert.deepEqual(await r.json(),{error:'service_unavailable'});};
+ const outages=[async()=>{throw Error('private internal detail');},async()=>new Response('private internal detail',{status:500})];
+ for(const fetch of outages){const c=setup();c.env.GATE.get=()=>({fetch});await unavailable(await send(c));}
+ // The first gate call (rate budget) succeeds and the store call fails.
+ const c=setup(),{fetch}=c.env.GATE.get();let calls=0;c.env.GATE.get=()=>({fetch:(...a)=>++calls===1?fetch(...a):outages[0]()});await unavailable(await send(c));
+ const d=setup();d.env.TURNSTILE_SECRET='secret';d.env.TURNSTILE_SITE_KEY='site_key';
+ const ticket=body=>worker.fetch(new Request(d.env.ORIGIN+'/ticket',{method:'POST',headers:{'content-type':'application/json','cf-connecting-ip':'192.0.2.1',origin:d.env.ORIGIN},body}),d.env);
+ const valid=JSON.stringify({hash:'a'.repeat(64),turnstile:'token'});
+ t.mock.method(globalThis,'fetch',async()=>{throw new DOMException('private internal detail','TimeoutError');});await unavailable(await ticket(valid));
+ for(const [bytes,status,error] of [['{',400,'invalid_request'],['{}',400,'invalid_request'],[' '.repeat(4097),413,'payload_too_large']]){const r=await ticket(bytes);assert.equal(r.status,status);assert.deepEqual(await r.json(),{error});}
+});
