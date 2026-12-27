@@ -248,9 +248,19 @@ fn reviewed(s: &AppState, token: &str) -> Result<(Review, PathBuf), String> {
 fn source_ejected(source: &Path) -> bool {
     std::fs::symlink_metadata(source).is_err_and(|e| {
         // Windows reports an empty card reader as ERROR_NOT_READY.
-        e.kind() == std::io::ErrorKind::NotFound
-            || (cfg!(windows) && e.raw_os_error() == Some(21))
+        (e.kind() == std::io::ErrorKind::NotFound
+            || (cfg!(windows) && e.raw_os_error() == Some(21)))
+            && !below_a_file(source)
     })
+}
+/// Windows reports a path below a regular file as NotFound, while Unix reports
+/// NotADirectory. Such a path is invalid, not an ejected card.
+fn below_a_file(source: &Path) -> bool {
+    source
+        .ancestors()
+        .skip(1)
+        .find_map(|ancestor| std::fs::symlink_metadata(ancestor).ok())
+        .is_some_and(|m| m.is_file())
 }
 pub fn export_new(source: &Path, target: &Path, bytes: &[u8]) -> Result<(), String> {
     export_checked(source, target, bytes, || {
@@ -1049,6 +1059,9 @@ mod tests {
         std::fs::write(&file, b"x").unwrap();
         assert!(export_checked(&file, &dest.join("no.json"), b"bad", cards).is_err());
         assert!(export_checked(&file.join("child"), &dest.join("no.json"), b"bad", cards).is_err());
+        assert!(below_a_file(&file.join("child")));
+        assert!(below_a_file(&file.join("child").join("deeper")));
+        assert!(!below_a_file(&ejected));
     }
     #[test]
     fn placeholder_updater_fails_closed() {
