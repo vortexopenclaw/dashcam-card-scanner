@@ -1,7 +1,10 @@
 name: Dependency backports and Linux acceptance
 on:
   push:
+    branches: [main]
   pull_request:
+  schedule:
+    - cron: '17 13 * * 1'
   workflow_dispatch:
 permissions:
   contents: read
