@@ -7,3 +7,4 @@
 - DDPAI cards with many full log files can be identified automatically.
 - Cards recorded with more than one channel setup (for example, 1CH and 3CH) can be submitted without sorting clips by hand. The app matches sampled clips to your recording setups by how many channels were recorded together, and you can change any match.
 - If a report can't be prepared, the message now says what to fix, such as a recording setup with no clips assigned.
+- Clicking **Add recording setup** for the first time opens two setups, both filled in with the settings you already entered. Choose the channel count for the second and change whatever was different.
