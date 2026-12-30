@@ -6,6 +6,7 @@ use serde::Serialize;
 use std::{collections::BTreeSet, sync::LazyLock};
 #[path = "mode_temporal.rs"]
 mod temporal;
+pub(crate) use temporal::timestamp;
 pub use temporal::{
     infer_temporal_parking, DrivingBaseline, TemporalInventory, TemporalParkingEvidence,
 };

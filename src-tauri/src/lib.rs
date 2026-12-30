@@ -189,9 +189,11 @@ async fn scan_source_inner(
     }
     // Local IPC-only review associations; report serializers never contain basenames.
     lock(&s)?.report = Some(result.clone());
+    let recorded_together = observed_channels::recording_channel_counts(&result);
     let samples:Vec<_>=intake::selected_samples(&result).iter().enumerate().map(|(index,(folder,sample))| {
         let mut value=serde_json::json!({"index":index,"folderIndex":folder,"folder":result.folders[*folder].path,"localName":sample.local_name,"filenameTemplate":sample.filename_template,"sizeBytes":sample.file_size_bytes,"video":sample.video});
         let (channel,mode)=intake::sample_hints_for_folder(&sample.local_name,&result.folders[*folder].path,result.recognized_camera_id.as_deref());
+        if let Some(n) = recorded_together.get(&sample.local_name) { value["recordedChannels"]=serde_json::json!(n); }
         if channel != "unknown" { value["roleHint"]=serde_json::json!(channel); }
         if mode != "unknown" { value["modeHint"]=serde_json::json!(mode); }
         value["modeEvidence"]=serde_json::json!(mode_evidence::file_mode_evidence(&sample.local_name,&result.folders[*folder].path,result.recognized_camera_id.as_deref()));

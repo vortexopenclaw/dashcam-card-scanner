@@ -374,3 +374,40 @@ fn opaque_unsampled_late_channels_do_not_produce_false_single_count() {
     assert_eq!(r.count, None);
     assert!(r.reason.contains("Unsampled"));
 }
+
+#[test]
+fn recordings_report_how_many_channels_started_together() {
+    let counts = |names: &[&str]| {
+        recording_channel_counts(&scan(
+            &names
+                .iter()
+                .map(|n| (*n, b"metadata unavailable".as_slice()))
+                .collect::<Vec<_>>(),
+        ))
+    };
+    let c = counts(&[
+        // 1CH driving and parking.
+        "DCIM/Movie/2030_0101_120000_000001F.MP4",
+        "DCIM/Movie/2030_0101_120100_000002F.MP4",
+        "DCIM/Movie/Parking/2030_0101_130000_000003PF.MP4",
+        // 3CH; the rear file starts a second late.
+        "DCIM/Movie/2030_0102_120000_000004F.MP4",
+        "DCIM/Movie/2030_0102_120000_000005I.MP4",
+        "DCIM/Movie/2030_0102_120001_000006R.MP4",
+        // Back-to-back short 2CH clips are separate recordings.
+        "DCIM/Movie/Parking/2030_0103_120000_000007PF.MP4",
+        "DCIM/Movie/Parking/2030_0103_120000_000008PR.MP4",
+        "DCIM/Movie/Parking/2030_0103_120002_000009PF.MP4",
+        "DCIM/Movie/Parking/2030_0103_120002_000010PR.MP4",
+    ]);
+    let n = |name: &str| c.get(name).copied();
+    assert_eq!(n("2030_0101_120000_000001F.MP4"), Some(1));
+    assert_eq!(n("2030_0101_130000_000003PF.MP4"), Some(1));
+    for name in ["2030_0102_120000_000004F.MP4", "2030_0102_120000_000005I.MP4", "2030_0102_120001_000006R.MP4"] {
+        assert_eq!(n(name), Some(3), "{name}");
+    }
+    assert_eq!(n("2030_0103_120000_000007PF.MP4"), Some(2));
+    assert_eq!(n("2030_0103_120002_000010PR.MP4"), Some(2));
+    // An unresolved video could be a missing sibling, so nothing is claimed.
+    assert!(counts(&["DCIM/Movie/2030_0101_120000_000001F.MP4", "DCIM/Movie/personal.MP4"]).is_empty());
+}
