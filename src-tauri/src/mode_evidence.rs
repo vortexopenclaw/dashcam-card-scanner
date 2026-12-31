@@ -6,6 +6,12 @@ use serde::Serialize;
 use std::{collections::BTreeSet, sync::LazyLock};
 #[path = "mode_temporal.rs"]
 mod temporal;
+pub(crate) use temporal::timestamp;
+/// Camera wall-clock start from the filename, as seconds without a time zone.
+/// Local review only; never copied to a report.
+pub(crate) fn recorded_at(name: &str) -> Option<i64> {
+    timestamp(name).map(|(start, _)| start)
+}
 pub use temporal::{
     infer_temporal_parking, DrivingBaseline, TemporalInventory, TemporalParkingEvidence,
 };

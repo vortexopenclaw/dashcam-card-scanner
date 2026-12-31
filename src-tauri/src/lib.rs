@@ -189,9 +189,12 @@ async fn scan_source_inner(
     }
     // Local IPC-only review associations; report serializers never contain basenames.
     lock(&s)?.report = Some(result.clone());
+    let recorded_together = observed_channels::recording_channel_counts(&result);
     let samples:Vec<_>=intake::selected_samples(&result).iter().enumerate().map(|(index,(folder,sample))| {
         let mut value=serde_json::json!({"index":index,"folderIndex":folder,"folder":result.folders[*folder].path,"localName":sample.local_name,"filenameTemplate":sample.filename_template,"sizeBytes":sample.file_size_bytes,"video":sample.video});
         let (channel,mode)=intake::sample_hints_for_folder(&sample.local_name,&result.folders[*folder].path,result.recognized_camera_id.as_deref());
+        if let Some(t) = mode_evidence::recorded_at(&sample.local_name) { value["recordedAt"]=serde_json::json!(t); }
+        if let Some(n) = recorded_together.get(&sample.local_name) { value["recordedChannels"]=serde_json::json!(n); }
         if channel != "unknown" { value["roleHint"]=serde_json::json!(channel); }
         if mode != "unknown" { value["modeHint"]=serde_json::json!(mode); }
         value["modeEvidence"]=serde_json::json!(mode_evidence::file_mode_evidence(&sample.local_name,&result.folders[*folder].path,result.recognized_camera_id.as_deref()));
@@ -248,9 +251,19 @@ fn reviewed(s: &AppState, token: &str) -> Result<(Review, PathBuf), String> {
 fn source_ejected(source: &Path) -> bool {
     std::fs::symlink_metadata(source).is_err_and(|e| {
         // Windows reports an empty card reader as ERROR_NOT_READY.
-        e.kind() == std::io::ErrorKind::NotFound
-            || (cfg!(windows) && e.raw_os_error() == Some(21))
+        (e.kind() == std::io::ErrorKind::NotFound
+            || (cfg!(windows) && e.raw_os_error() == Some(21)))
+            && !below_a_file(source)
     })
+}
+/// Windows reports a path below a regular file as NotFound, while Unix reports
+/// NotADirectory. Such a path is invalid, not an ejected card.
+fn below_a_file(source: &Path) -> bool {
+    source
+        .ancestors()
+        .skip(1)
+        .find_map(|ancestor| std::fs::symlink_metadata(ancestor).ok())
+        .is_some_and(|m| m.is_file())
 }
 pub fn export_new(source: &Path, target: &Path, bytes: &[u8]) -> Result<(), String> {
     export_checked(source, target, bytes, || {
@@ -1049,6 +1062,9 @@ mod tests {
         std::fs::write(&file, b"x").unwrap();
         assert!(export_checked(&file, &dest.join("no.json"), b"bad", cards).is_err());
         assert!(export_checked(&file.join("child"), &dest.join("no.json"), b"bad", cards).is_err());
+        assert!(below_a_file(&file.join("child")));
+        assert!(below_a_file(&file.join("child").join("deeper")));
+        assert!(!below_a_file(&ejected));
     }
     #[test]
     fn placeholder_updater_fails_closed() {

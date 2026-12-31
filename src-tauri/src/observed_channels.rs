@@ -194,6 +194,51 @@ pub(crate) fn sample_role(name: &str, id: &str) -> Option<String> {
         .flatten()
 }
 
+/// Channels recorded together, per video basename, from the complete inventory.
+/// Dashcams start every channel of one recording within a second or two, so a
+/// 1CH clip has no sibling role near its start. Local review suggestion only:
+/// incomplete inventories and unresolved roles yield no counts, never a guess.
+pub(crate) fn recording_channel_counts(report: &Report) -> BTreeMap<String, usize> {
+    const START_TOLERANCE_SECONDS: i64 = 2;
+    let mut counts = BTreeMap::new();
+    if !report.temporal.complete_for(report) {
+        return counts;
+    }
+    let id = report.recognized_camera_id.as_deref();
+    let names: BTreeSet<&str> = report.temporal.names().filter(|n| is_video(n)).collect();
+    let mut clips = Vec::new();
+    for name in names {
+        let mut e = Evidence::default();
+        e.name(name, id);
+        let Some((start, _)) = crate::mode_evidence::timestamp(name) else {
+            return counts;
+        };
+        if e.ambiguous || e.conflict || e.roles.len() != 1 {
+            // One unresolved name could be the missing sibling of any recording.
+            return counts;
+        }
+        clips.push((start, e.roles.into_iter().next().expect("one role"), name));
+    }
+    clips.sort();
+    let mut group: Vec<&(i64, String, &str)> = Vec::new();
+    let mut flush = |group: &mut Vec<&(i64, String, &str)>| {
+        for clip in group.iter() {
+            counts.insert(clip.2.to_owned(), group.len());
+        }
+        group.clear();
+    };
+    for clip in &clips {
+        if group.first().is_some_and(|first| clip.0 - first.0 > START_TOLERANCE_SECONDS)
+            || group.iter().any(|other| other.1 == clip.1)
+        {
+            flush(&mut group);
+        }
+        group.push(clip);
+    }
+    flush(&mut group);
+    counts
+}
+
 pub(crate) fn is_media(name: &str) -> bool {
     name.rsplit_once('.').is_some_and(|(_, ext)| {
         matches!(

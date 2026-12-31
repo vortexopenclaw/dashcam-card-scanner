@@ -99,7 +99,7 @@ fn median(mut v: Vec<f64>) -> f64 {
 }
 // Naive camera wall-clock seconds, not UTC and never serialized. Finite formats
 // only; an accepted native catalog filename must corroborate before use.
-fn timestamp(name: &str) -> Option<(i64, Option<u64>)> {
+pub(crate) fn timestamp(name: &str) -> Option<(i64, Option<u64>)> {
     static RE: LazyLock<Vec<regex::Regex>> = LazyLock::new(|| {
         [
         r"^(\d{4})_(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})_(\d+)",
