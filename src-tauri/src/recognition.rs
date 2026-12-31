@@ -356,6 +356,15 @@ mod tests {
                     );
                 }
             }
+            // Startup (B) and manual (M) clips were observed on the E1 Pro S only.
+            for (token, mode) in [("B", "normal"), ("M", "manual")] {
+                let hints = sample_hints(camera, &format!("20300101_120000_00001_{token}_A.MP4"));
+                if id == "vantrue-e1-pro-s" {
+                    assert_eq!(hints, (Some("front".into()), Some(mode.into())));
+                } else {
+                    assert_eq!(hints, (None, None));
+                }
+            }
             for name in [
                 "20300101_120000_00001_X_A.MP4",
                 "20300101_120000_00001_N_B.MP4",

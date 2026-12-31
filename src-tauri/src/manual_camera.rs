@@ -91,7 +91,7 @@ pub fn preview(report: &Report, selected: bool) -> serde_json::Value {
     let samples: Vec<_> = crate::intake::selected_samples(&report).iter().enumerate().map(|(index, (folder, sample))| {
         let path = &report.folders[*folder].path;
         let (role, mode) = crate::intake::sample_hints_for_folder(&sample.local_name, path, id);
-        serde_json::json!({"index":index,"folderIndex":folder,"folder":path,"localName":sample.local_name,"filenameTemplate":sample.filename_template,"sizeBytes":sample.file_size_bytes,"recordedAt":crate::mode_evidence::recorded_at(&sample.local_name),"recordedChannels":recorded_together.get(&sample.local_name),"video":sample.video,"roleHint":role,"modeHint":mode,"modeEvidence":crate::mode_evidence::file_mode_evidence(&sample.local_name,path,id)})
+        serde_json::json!({"index":index,"folderIndex":folder,"folder":path,"localName":sample.local_name,"filenameTemplate":sample.filename_template,"sizeBytes":sample.file_size_bytes,"recordedAt":crate::mode_evidence::recorded_at(&sample.local_name),"savedAt":sample.saved_at,"recordedChannels":recorded_together.get(&sample.local_name),"video":sample.video,"roleHint":role,"modeHint":mode,"modeEvidence":crate::mode_evidence::file_mode_evidence(&sample.local_name,path,id)})
     }).collect();
     serde_json::json!({"channelEvidence":channels,"reviewSamples":samples})
 }

@@ -386,6 +386,7 @@ fn budget_reduces_numeric_samples_with_exact_counts_and_preserves_metadata() {
         extensions: std::collections::BTreeMap::from([("mp4".into(), 24)]),
         samples: (0..24)
             .map(|i| Sample {
+                saved_at: None,
                 file_size_bytes: 1000,
                 video: Some(video.clone()),
                 local_name: format!("{}_{i:02}.mp4", "x".repeat(160)),

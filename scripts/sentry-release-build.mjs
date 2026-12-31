@@ -1,5 +1,5 @@
-#!/usr/bin/env node
 // SPDX-License-Identifier: AGPL-3.0-only
+// No #! line: Vitest cannot import one with Windows line endings.
 // Local/owner release build with Sentry symbols:
 //   SENTRY_AUTH_TOKEN=... node scripts/sentry-release-build.mjs [tauri build args...]
 // 1. Remaps the builder's home directory out of compiled paths, so symbolicated
