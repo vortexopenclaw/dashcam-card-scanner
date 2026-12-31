@@ -193,6 +193,7 @@ async fn scan_source_inner(
     let samples:Vec<_>=intake::selected_samples(&result).iter().enumerate().map(|(index,(folder,sample))| {
         let mut value=serde_json::json!({"index":index,"folderIndex":folder,"folder":result.folders[*folder].path,"localName":sample.local_name,"filenameTemplate":sample.filename_template,"sizeBytes":sample.file_size_bytes,"video":sample.video});
         let (channel,mode)=intake::sample_hints_for_folder(&sample.local_name,&result.folders[*folder].path,result.recognized_camera_id.as_deref());
+        if let Some(t) = mode_evidence::recorded_at(&sample.local_name) { value["recordedAt"]=serde_json::json!(t); }
         if let Some(n) = recorded_together.get(&sample.local_name) { value["recordedChannels"]=serde_json::json!(n); }
         if channel != "unknown" { value["roleHint"]=serde_json::json!(channel); }
         if mode != "unknown" { value["modeHint"]=serde_json::json!(mode); }
