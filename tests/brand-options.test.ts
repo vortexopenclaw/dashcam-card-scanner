@@ -11,6 +11,7 @@ test('Vantrue N4 Pro S manual terminology preserves all four parking modes',()=>
   {value:'unknown',label:'Unknown'},{value:'off',label:'Off'},
   {value:'motion',label:'Motion Detection'},{value:'impact',label:'Collision Detection'},
   {value:'low-bitrate',label:'Low-Bitrate Recording'},{value:'time-lapse',label:'Low Frame Rate Recording'},
+  {value:'vantrue-aov',label:'AOV (Always On Video)',category:'time-lapse'},
   {value:'other',label:'Other'},
  ]);
  // Picture enhancement modes are not fabricated bitrate tiers.

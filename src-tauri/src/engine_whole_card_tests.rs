@@ -224,6 +224,7 @@ fn late_minority_short_outlier_reclaims_other_stratum_redundancy() {
         let bytes = metadata_fixture(b"avc1", 1920, 30);
         let base = video::probe(&mut Cursor::new(&bytes), bytes.len() as u64).unwrap();
         let clip = |name: &str, codec: &str, duration| Sample {
+            saved_at: None,
             local_name: name.into(),
             filename_template: "same-template".into(),
             file_size_bytes: 1234,

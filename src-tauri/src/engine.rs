@@ -29,6 +29,9 @@ pub struct Sample {
     pub local_name: String,
     #[serde(skip)]
     pub filename_template: String,
+    /// Last write in Unix seconds. Local review only, like the filename.
+    #[serde(skip)]
+    pub saved_at: Option<i64>,
 }
 #[derive(Clone, Default, Serialize, Deserialize, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -644,6 +647,7 @@ impl<F: FnMut(Progress)> Walker<'_, F> {
                                 video: None,
                                 local_name: name.to_str().unwrap_or("").to_owned(),
                                 filename_template: template,
+                                saved_at: None,
                             },
                         );
                     }
@@ -703,6 +707,10 @@ impl<F: FnMut(Progress)> Walker<'_, F> {
                     video: result.clone(),
                     local_name: name.to_str().unwrap_or("").to_owned(),
                     filename_template: template.clone(),
+                    saved_at: meta.modified().ok().and_then(|t| {
+                        let t = t.into_std().duration_since(std::time::UNIX_EPOCH).ok()?;
+                        i64::try_from(t.as_secs()).ok()
+                    }),
                 };
                 self.retain_sample(&mut folder, sample);
                 if let Some(v) = result {

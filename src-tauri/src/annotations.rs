@@ -267,6 +267,7 @@ mod tests {
             extensions: std::collections::BTreeMap::from([("MP4".into(), 2)]),
             samples: (0..2)
                 .map(|i| crate::engine::Sample {
+                    saved_at: None,
                     file_size_bytes: 1000,
                     video: Some(video.clone()),
                     local_name: format!("SYNTHETIC-20300115-{i}.MP4"),

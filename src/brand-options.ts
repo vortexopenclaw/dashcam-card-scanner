@@ -18,6 +18,8 @@ export type BrandOptions = {quality:SettingOption[];parking:SettingOption[]};
  * Motion Detection is buffered; Collision Detection has Quick Start/Power-Saving
  * variants, so its broad category is impact (not universally low-power-impact).
  * Low Frame Rate Recording maps to time-lapse, not a normal-driving frame rate.
+ * AOV (Always On Video) records 1 or 2 seconds per frame, so its category is
+ * time-lapse; it can also switch to normal speed after an impact.
  * Standard/PlatePix are owner-report picture/quality modes, NOT bitrate tiers.
  * They use category other + exact label, with distinct UI keys (not custom text).
  * E1 Pro S official prerelease page also documents PlatePix:
@@ -62,7 +64,7 @@ export function brandOptions(manufacturer:string):BrandOptions {
    break;
   case 'vantrue':
    quality=[...genericQuality().slice(0,-1),{value:'vantrue-standard',label:'Standard',category:'other'},{value:'vantrue-platepix',label:'PlatePix',category:'other'},other()];
-   parking=[option('motion','Motion Detection'),option('impact','Collision Detection'),option('low-bitrate','Low-Bitrate Recording'),option('time-lapse','Low Frame Rate Recording')];
+   parking=[option('motion','Motion Detection'),option('impact','Collision Detection'),option('low-bitrate','Low-Bitrate Recording'),option('time-lapse','Low Frame Rate Recording'),{value:'vantrue-aov',label:'AOV (Always On Video)',category:'time-lapse'}];
    break;
   case 'thinkware':
    parking=[option('motion','Motion Detection'),option('time-lapse','TimeLapse'),option('low-power-impact','Energy Saving Mode'),option('radar','RADAR Parking Mode')];
